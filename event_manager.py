@@ -113,7 +113,11 @@ class EventManager:
         frame_disp_copy = display_frame.copy()
         frame_raw_copy = raw_frame.copy()
         with self._lock:
-            clip_frames = list(self._ring_buffer) if (save_clip and trigger.event_type in ("zone_breach", "unauthorized_entry")) else []
+            clip_frames = (
+                list(self._ring_buffer)
+                if (save_clip and trigger.event_type in ("zone_breach", "unauthorized_entry", "human_detected"))
+                else []
+            )
 
         self._executor.submit(
             self._persist_event,
