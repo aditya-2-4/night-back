@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+load_dotenv(Path(__file__).resolve().parent / ".env")
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 from ai_detector import ai_detector
@@ -30,6 +31,7 @@ from auth_security import (
     verify_password,
 )
 from camera_manager import camera_manager
+from database import db
 from event_manager import event_manager
 from notification_manager import notification_manager
 from object_tracker import object_tracker
@@ -135,6 +137,8 @@ def health() -> dict[str, Any]:
         "status": "online",
         "ai_status": ai_detector.get_status()["status"],
         "camera_status": camera_manager.get_status().status,
+        "database": db.backend_name,
+        "database_error": db.last_error or None,
         "allow_test_video": os.getenv("NIGHTWATCH_ALLOW_TEST_VIDEO", "false").lower() == "true",
     }
 
