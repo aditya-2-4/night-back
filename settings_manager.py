@@ -18,7 +18,7 @@ def _default_imgsz() -> int:
     env_val = os.getenv("NIGHTWATCH_IMGSZ", "").strip()
     if env_val:
         return int(env_val)
-    return 640 if torch.cuda.is_available() else 416
+    return 640 if torch.cuda.is_available() else 320
 
 
 def _utc_iso() -> str:

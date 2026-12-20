@@ -46,7 +46,9 @@ async def lifespan(_: FastAPI):
     ai_cfg = settings_manager.get_public()["ai"]
     video_processor.start(loop)
     # Load YOLO model in background so HTTP server & /api/health respond immediately on cloud cold starts
-    loader_task = asyncio.create_task(asyncio.to_thread(ai_detector.load_model, ai_cfg["model_name"]))
+    loader_task = asyncio.create_task(
+        asyncio.to_thread(ai_detector.load_model, ai_cfg["model_name"], int(ai_cfg.get("imgsz", 320)))
+    )
     logger.info("NightWatch AI backend online (AI model loading asynchronously)")
     try:
         yield

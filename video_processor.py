@@ -147,38 +147,66 @@ class VideoProcessor:
             ai_cfg = settings["ai"]
             nv_cfg = settings["night_vision"]
 
-            # Push raw/display frame to ring buffer for optional event clips
-            display_frame = night_vision_processor.process(frame, nv_cfg) if nv_cfg.get("enabled", True) else frame
-            event_manager.push_ring_frame(display_frame, time.monotonic())
+            # Downscale once for fast AI + ring-buffer (avoids redundant 1080p Night Vision pass every frame)
+            fh, fw = frame.shape[:2]
+            if fw > 640:
+                scale = 640.0 / float(fw)
+                work_frame = cv2.resize(frame, (640, max(1, int(fh * scale))), interpolation=cv2.INTER_LINEAR)
+            else:
+                work_frame = frame
 
-            # Run AI on original frame by default (or enhanced if explicitly configured)
-            ai_input = display_frame if ai_cfg.get("run_on_enhanced", False) else frame
+            # Push throttled ring-buffer frame (night-vision applied only on 8fps throttled push)
+            now_mono = time.monotonic()
+            if (now_mono - event_manager._last_ring_push) >= 0.12:
+                ring_img = night_vision_processor.process(work_frame, nv_cfg) if nv_cfg.get("enabled", True) else work_frame
+                event_manager.push_ring_frame(ring_img, now_mono)
+
+            ai_input = (
+                (night_vision_processor.process(work_frame, nv_cfg) if nv_cfg.get("enabled", True) else work_frame)
+                if ai_cfg.get("run_on_enhanced", False)
+                else work_frame
+            )
             raw_detections = ai_detector.detect_and_track(
                 ai_input,
                 conf=float(ai_cfg.get("confidence_threshold", 0.40)),
                 iou=float(ai_cfg.get("iou_threshold", 0.45)),
-                imgsz=int(ai_cfg.get("imgsz", 640)),
+                imgsz=int(ai_cfg.get("imgsz", 320)),
                 model_name=str(ai_cfg.get("model_name", "yolo11n.pt")),
             )
 
             if camera_manager.get_status().status != "CONNECTED":
                 continue
 
-            h, w = frame.shape[:2]
-            serialized, triggers = object_tracker.update(raw_detections, (h, w), settings)
+            # Map detections back to full camera pixel dimensions when saving evidence crops
+            wh, ww = ai_input.shape[:2]
+            serialized, triggers = object_tracker.update(raw_detections, (wh, ww), settings)
 
             cam_status = camera_manager.get_status()
             save_clip = bool(settings["system"].get("save_event_clips", True))
-            for trig in triggers:
-                event_manager.record_trigger_async(
-                    display_frame=display_frame,
-                    raw_frame=frame,
-                    trigger=trig,
-                    camera_name=cam_status.camera_name,
-                    camera_ip=cam_status.camera_ip,
-                    save_clip=save_clip,
-                    on_created=self._on_event_created,
-                )
+            if triggers:
+                # Only compute full-res night-vision display snapshot when an actual security event triggers
+                display_snapshot = night_vision_processor.process(frame, nv_cfg) if nv_cfg.get("enabled", True) else frame
+                for trig in triggers:
+                    # Rescale bbox_px from work_frame to original frame resolution for crisp full-res evidence snapshots
+                    if ww != fw or wh != fh:
+                        sx_r = fw / float(ww)
+                        sy_r = fh / float(wh)
+                        bx1, by1, bx2, by2 = trig.bbox_px
+                        trig.bbox_px = (
+                            int(round(bx1 * sx_r)),
+                            int(round(by1 * sy_r)),
+                            int(round(bx2 * sx_r)),
+                            int(round(by2 * sy_r)),
+                        )
+                    event_manager.record_trigger_async(
+                        display_frame=display_snapshot,
+                        raw_frame=frame,
+                        trigger=trig,
+                        camera_name=cam_status.camera_name,
+                        camera_ip=cam_status.camera_ip,
+                        save_clip=save_clip,
+                        on_created=self._on_event_created,
+                    )
 
             now = time.monotonic()
             with self._lock:
