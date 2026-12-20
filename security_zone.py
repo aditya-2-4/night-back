@@ -216,6 +216,7 @@ class SecurityZoneManager:
     def delete_zone(self, zone_id: str) -> bool:
         existing = db.fetch_one("SELECT id FROM zones WHERE id = ?", (zone_id,))
         if not existing:
+            self._reload_from_db()
             return False
         db.execute("DELETE FROM zones WHERE id = ?", (zone_id,))
         self._reload_from_db()
