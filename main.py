@@ -42,14 +42,16 @@ from video_processor import video_processor
 async def lifespan(_: FastAPI):
     loop = asyncio.get_running_loop()
     ai_cfg = settings_manager.get_public()["ai"]
-    # Load real YOLO model in background thread or at startup so health status reflects real readiness
-    await asyncio.to_thread(ai_detector.load_model, ai_cfg["model_name"])
     video_processor.start(loop)
-    logger.info("NightWatch AI backend online")
+    # Load YOLO model in background so HTTP server & /api/health respond immediately on cloud cold starts
+    loader_task = asyncio.create_task(asyncio.to_thread(ai_detector.load_model, ai_cfg["model_name"]))
+    logger.info("NightWatch AI backend online (AI model loading asynchronously)")
     try:
         yield
     finally:
         logger.info("NightWatch AI shutting down gracefully...")
+        if not loader_task.done():
+            loader_task.cancel()
         video_processor.stop()
         camera_manager.disconnect(clear_config=False)
 
@@ -64,7 +66,7 @@ cors_origins = [
     o.strip()
     for o in os.getenv(
         "NIGHTWATCH_CORS_ORIGINS",
-        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000",
+        "https://night-front.vercel.app,http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000",
     ).split(",")
     if o.strip()
 ]
@@ -72,6 +74,7 @@ cors_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_origin_regex=r"https://night-front.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
@@ -121,6 +124,11 @@ class NotificationTestRequest(BaseModel):
 # ---------------------------------------------------------------------------
 # Health & Auth Endpoints
 # ---------------------------------------------------------------------------
+@app.get("/")
+def root() -> dict[str, str]:
+    return {"service": "NightWatch AI Backend", "status": "online", "health": "/api/health", "docs": "/docs"}
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     return {
@@ -149,12 +157,13 @@ def login(payload: LoginRequest, request: Request, response: Response) -> dict[s
 
     login_rate_limiter.reset(client_ip)
     token = create_access_token(expected_user)
+    is_https = (request.headers.get("x-forwarded-proto", "").lower() == "https") or (request.url.scheme == "https")
     response.set_cookie(
         key="nw_token",
         value=token,
         httponly=True,
-        samesite="lax",
-        secure=False,
+        samesite="none" if is_https else "lax",
+        secure=is_https,
         max_age=12 * 3600,
         path="/",
     )
