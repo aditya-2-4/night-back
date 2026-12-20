@@ -29,20 +29,20 @@ class EventManager:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._ring_buffer: deque[np.ndarray] = deque(maxlen=24)  # ~2-3s lightweight buffer
+        self._ring_buffer: deque[np.ndarray] = deque(maxlen=32)  # ~3.2s smooth 10fps buffer
         self._last_ring_push: float = 0.0
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="NightWatch-Events")
         self._subscribers: list[Any] = []
 
     def push_ring_frame(self, frame: np.ndarray, monotonic_now: float) -> None:
-        """Store throttled (~8fps) downscaled frames in memory for optional short event clips."""
-        if (monotonic_now - self._last_ring_push) < 0.12:
+        """Store throttled (~10fps) frames in memory for smooth event clips."""
+        if (monotonic_now - self._last_ring_push) < 0.095:
             return
         self._last_ring_push = monotonic_now
         h, w = frame.shape[:2]
-        if w > 640:
-            scale = 640.0 / w
-            small = cv2.resize(frame, (640, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        if w > 720:
+            scale = 720.0 / w
+            small = cv2.resize(frame, (720, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
         else:
             small = frame.copy()
         with self._lock:
@@ -161,20 +161,20 @@ class EventManager:
             else:
                 crop_name = ""
 
-            # Optional animated WebP clip playable natively in browser <img>
+            # Optional animated WebP clip playable & frame-decodable natively in browser
             if len(clip_frames) >= 4:
                 clip_name = f"{event_id}_clip.webp"
                 pil_frames = [
                     Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
-                    for f in clip_frames[-18:]
+                    for f in clip_frames[-28:]
                 ]
                 pil_frames[0].save(
                     str(SNAPSHOTS_DIR / clip_name),
                     save_all=True,
                     append_images=pil_frames[1:],
-                    duration=125,
+                    duration=100,
                     loop=0,
-                    quality=72,
+                    quality=78,
                 )
         except Exception as exc:
             logger.error("Failed to write event evidence files for %s: %s", event_id, exc)
