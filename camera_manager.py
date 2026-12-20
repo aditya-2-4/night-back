@@ -278,7 +278,14 @@ class _HttpMjpegStreamReader:
                 follow_redirects=True,
                 verify=False,
             )
-            req = self._client.build_request("GET", self.url)
+            req = self._client.build_request(
+                "GET",
+                self.url,
+                headers={
+                    "ngrok-skip-browser-warning": "true",
+                    "User-Agent": "NightWatchAI/1.0",
+                },
+            )
             self._resp = self._client.send(req, stream=True)
             if self._resp.status_code in (401, 403):
                 self.close()
@@ -473,6 +480,23 @@ class CameraManager:
         open_ports = [p for p, is_open in port_results if is_open]
 
         if not open_ports:
+            is_cloud = bool(os.getenv("RENDER") or os.getenv("RENDER_EXTERNAL_URL"))
+            is_local_ip = False
+            try:
+                ip_obj = ipaddress.ip_address(clean_ip)
+                is_local_ip = ip_obj.is_private or ip_obj.is_loopback or clean_ip.startswith("192.0.0.")
+            except ValueError:
+                pass
+            if is_cloud and is_local_ip:
+                return {
+                    "success": False,
+                    "error_code": "UNREACHABLE",
+                    "message": (
+                        f"Cloud backend cannot reach private/hotspot IP {clean_ip}. "
+                        "Use your local dashboard (http://127.0.0.1:5173) on the same Wi-Fi/hotspot, "
+                        "or expose the camera via a tunnel (ngrok / localhost.run) and paste the https://.../videofeed URL in FULL STREAM URL."
+                    ),
+                }
             return {
                 "success": False,
                 "error_code": "UNREACHABLE",
