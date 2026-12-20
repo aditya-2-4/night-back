@@ -383,6 +383,10 @@ class CameraManager:
         self._reconnect_attempt = 0
         self._is_test_input = False
         self._connected_at: Optional[str] = None
+        self._frame_listeners: list[Any] = []
+
+    def add_frame_listener(self, fn: Any) -> None:
+        self._frame_listeners.append(fn)
 
     def _save_camera_config(
         self,
@@ -776,6 +780,11 @@ class CameraManager:
                     self._connected_at = _utc_iso()
         with self.frame_condition:
             self.frame_condition.notify_all()
+        for listener in self._frame_listeners:
+            try:
+                listener(frame, now)
+            except Exception:
+                pass
 
     def _capture_loop(self) -> None:
         backoff_schedule = [1.0, 2.0, 4.0, 8.0, 15.0]

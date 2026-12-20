@@ -39,9 +39,13 @@ class VideoProcessor:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._ws_clients: set[WebSocket] = set()
         self._ws_lock = threading.Lock()
+        self._frame_listener_registered: bool = False
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
+        if not self._frame_listener_registered:
+            camera_manager.add_frame_listener(event_manager.push_ring_frame)
+            self._frame_listener_registered = True
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
@@ -147,19 +151,13 @@ class VideoProcessor:
             ai_cfg = settings["ai"]
             nv_cfg = settings["night_vision"]
 
-            # Downscale once for fast AI + ring-buffer (avoids redundant 1080p Night Vision pass every frame)
+            # Downscale once for fast AI (ring buffer is sampled at real-time 10fps on capture thread)
             fh, fw = frame.shape[:2]
             if fw > 640:
                 scale = 640.0 / float(fw)
                 work_frame = cv2.resize(frame, (640, max(1, int(fh * scale))), interpolation=cv2.INTER_LINEAR)
             else:
                 work_frame = frame
-
-            # Push throttled ring-buffer frame (night-vision applied only on 8fps throttled push)
-            now_mono = time.monotonic()
-            if (now_mono - event_manager._last_ring_push) >= 0.12:
-                ring_img = night_vision_processor.process(work_frame, nv_cfg) if nv_cfg.get("enabled", True) else work_frame
-                event_manager.push_ring_frame(ring_img, now_mono)
 
             ai_input = (
                 (night_vision_processor.process(work_frame, nv_cfg) if nv_cfg.get("enabled", True) else work_frame)

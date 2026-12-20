@@ -15,9 +15,11 @@ from PIL import Image
 
 from auth_security import SNAPSHOTS_DIR, logger
 from database import db
+from night_vision import night_vision_processor
 from notification_manager import notification_manager
 from object_tracker import PendingEventTrigger
 from security_zone import security_zone_manager
+from settings_manager import settings_manager
 
 
 def _utc_iso() -> str:
@@ -29,24 +31,24 @@ class EventManager:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._ring_buffer: deque[np.ndarray] = deque(maxlen=32)  # ~3.2s smooth 10fps buffer
+        self._ring_buffer: deque[tuple[np.ndarray, float]] = deque(maxlen=40)  # ~4s real-time 10fps buffer
         self._last_ring_push: float = 0.0
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="NightWatch-Events")
         self._subscribers: list[Any] = []
 
     def push_ring_frame(self, frame: np.ndarray, monotonic_now: float) -> None:
-        """Store throttled (~10fps) frames in memory for smooth event clips."""
+        """Store steady real-time (~10fps) frames with timestamps for true 1x playback clips."""
         if (monotonic_now - self._last_ring_push) < 0.095:
             return
         self._last_ring_push = monotonic_now
         h, w = frame.shape[:2]
-        if w > 720:
-            scale = 720.0 / w
-            small = cv2.resize(frame, (720, max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        if w > 640:
+            scale = 640.0 / w
+            small = cv2.resize(frame, (640, max(1, int(h * scale))), interpolation=cv2.INTER_LINEAR)
         else:
             small = frame.copy()
         with self._lock:
-            self._ring_buffer.append(small)
+            self._ring_buffer.append((small, monotonic_now))
 
     def _draw_annotated_evidence(
         self,
@@ -128,7 +130,7 @@ class EventManager:
         self,
         display_frame: np.ndarray,
         raw_frame: np.ndarray,
-        clip_frames: list[np.ndarray],
+        clip_frames: list[tuple[np.ndarray, float]],
         trigger: PendingEventTrigger,
         camera_name: str,
         camera_ip: str,
@@ -161,18 +163,27 @@ class EventManager:
             else:
                 crop_name = ""
 
-            # Optional animated WebP clip playable & frame-decodable natively in browser
+            # Animated WebP clip with real wall-clock per-frame durations so 1x playback is true speed
             if len(clip_frames) >= 4:
                 clip_name = f"{event_id}_clip.webp"
-                pil_frames = [
-                    Image.fromarray(cv2.cvtColor(f, cv2.COLOR_BGR2RGB))
-                    for f in clip_frames[-28:]
-                ]
+                subset = clip_frames[-36:]
+                nv_cfg = settings_manager.get_public().get("night_vision", {})
+                nv_enabled = bool(nv_cfg.get("enabled", True))
+                pil_frames = []
+                durations_ms = []
+                for idx, (f_bgr, ts) in enumerate(subset):
+                    proc = night_vision_processor.process(f_bgr, nv_cfg) if nv_enabled else f_bgr
+                    pil_frames.append(Image.fromarray(cv2.cvtColor(proc, cv2.COLOR_BGR2RGB)))
+                    if idx + 1 < len(subset):
+                        dt = int(round((subset[idx + 1][1] - ts) * 1000.0))
+                        durations_ms.append(max(40, min(500, dt)))
+                    else:
+                        durations_ms.append(durations_ms[-1] if durations_ms else 100)
                 pil_frames[0].save(
                     str(SNAPSHOTS_DIR / clip_name),
                     save_all=True,
                     append_images=pil_frames[1:],
-                    duration=100,
+                    duration=durations_ms,
                     loop=0,
                     quality=78,
                 )
