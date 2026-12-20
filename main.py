@@ -412,6 +412,12 @@ def delete_event(event_id: str, _: str = Depends(require_auth)) -> dict[str, boo
     return {"success": True}
 
 
+@app.delete("/api/events")
+def clear_events(_: str = Depends(require_auth)) -> dict[str, Any]:
+    deleted = event_manager.clear_events()
+    return {"success": True, "deleted": deleted}
+
+
 def _serve_range_media(file_path: Path, request: Request, media_type: str) -> Response:
     """Serve MP4 video files with HTTP 206 Partial Content support for instant browser seeking."""
     file_size = file_path.stat().st_size

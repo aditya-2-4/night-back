@@ -265,21 +265,33 @@ class EventManager:
     def get_event(self, event_id: str) -> Optional[dict[str, Any]]:
         return db.fetch_one("SELECT * FROM events WHERE id = ?", (event_id,))
 
+    def _unlink_event_media(self, row: dict[str, Any]) -> None:
+        base_dir = SNAPSHOTS_DIR.resolve()
+        for col in ("snapshot_annotated", "snapshot_crop", "clip_file"):
+            fname = row.get(col)
+            if not fname:
+                continue
+            try:
+                p = (SNAPSHOTS_DIR / fname).resolve()
+                if p.is_relative_to(base_dir) and p.exists():
+                    p.unlink()
+            except Exception:
+                pass
+
     def delete_event(self, event_id: str) -> bool:
         row = self.get_event(event_id)
         if not row:
             return False
-        for col in ("snapshot_annotated", "snapshot_crop", "clip_file"):
-            fname = row.get(col)
-            if fname:
-                try:
-                    p = (SNAPSHOTS_DIR / fname).resolve()
-                    if p.is_relative_to(SNAPSHOTS_DIR.resolve()) and p.exists():
-                        p.unlink()
-                except Exception:
-                    pass
+        self._unlink_event_media(row)
         db.execute("DELETE FROM events WHERE id = ?", (event_id,))
         return True
+
+    def clear_events(self) -> int:
+        rows = db.fetch_all("SELECT id, snapshot_annotated, snapshot_crop, clip_file FROM events")
+        for row in rows:
+            self._unlink_event_media(row)
+        db.execute("DELETE FROM events")
+        return len(rows)
 
     def get_stats(self) -> dict[str, int]:
         total = db.fetch_one("SELECT COUNT(*) AS c FROM events")
