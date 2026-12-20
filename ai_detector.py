@@ -167,13 +167,12 @@ class AIDetector:
                 return False
 
     def reset_tracker(self) -> None:
-        """Reset ByteTrack internal state when switching cameras/streams."""
+        """Reset ByteTrack internal state cleanly when switching cameras/streams."""
         with self._lock:
-            if self._model is not None and hasattr(self._model, "predictor") and self._model.predictor is not None:
-                try:
-                    self._model.predictor.trackers = None
-                except Exception:
-                    pass
+            if self._model is not None:
+                # Setting predictor=None forces Ultralytics to recreate a fresh BYTETracker cleanly
+                # (setting predictor.trackers=None causes 'NoneType' is not subscriptable).
+                self._model.predictor = None
 
     def _detect_face_via_pose(
         self,
@@ -314,10 +313,15 @@ class AIDetector:
                 if self._use_half:
                     track_kwargs["half"] = True
                 results = self._model.track(frame, **track_kwargs)
+                self._consecutive_errors = 0
             except Exception as exc:
-                self._status = "ERROR"
-                self._error_message = f"AI ENGINE ERROR during inference: {exc}"
-                logger.error("Inference error: %s", exc)
+                self._consecutive_errors = getattr(self, "_consecutive_errors", 0) + 1
+                logger.exception("Inference error (#%d): %s", self._consecutive_errors, exc)
+                # Recover predictor/tracker state cleanly on transient errors; mark ERROR only if persistent
+                self._model.predictor = None
+                if self._consecutive_errors >= 5:
+                    self._status = "ERROR"
+                    self._error_message = f"AI ENGINE ERROR during inference: {exc}"
                 return []
 
             detections: list[RawDetection] = []
