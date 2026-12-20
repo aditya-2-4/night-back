@@ -27,6 +27,7 @@ from auth_security import (
     login_rate_limiter,
     require_auth,
     require_ws_auth,
+    resolve_safe_recording_path,
     resolve_safe_snapshot_path,
     verify_password,
 )
@@ -34,6 +35,7 @@ from camera_manager import camera_manager
 from database import db
 from event_manager import event_manager
 from notification_manager import notification_manager
+from nvr_recorder import nvr_recorder
 from object_tracker import object_tracker
 from security_zone import security_zone_manager
 from settings_manager import settings_manager
@@ -250,6 +252,7 @@ async def connect_camera(payload: CameraRequest, _: str = Depends(require_auth))
 @app.post("/api/camera/disconnect")
 def disconnect_camera(_: str = Depends(require_auth)) -> dict[str, Any]:
     camera_manager.disconnect(clear_config=True)
+    nvr_recorder.notify_disconnected()
     ai_detector.reset_tracker()
     object_tracker.reset()
     return {"success": True, "camera": camera_manager.get_status_dict()}
@@ -409,11 +412,82 @@ def delete_event(event_id: str, _: str = Depends(require_auth)) -> dict[str, boo
     return {"success": True}
 
 
+def _serve_range_media(file_path: Path, request: Request, media_type: str) -> Response:
+    """Serve MP4 video files with HTTP 206 Partial Content support for instant browser seeking."""
+    file_size = file_path.stat().st_size
+    range_header = request.headers.get("range")
+    if not range_header or not range_header.startswith("bytes="):
+        return FileResponse(
+            str(file_path),
+            media_type=media_type,
+            headers={"Accept-Ranges": "bytes"},
+        )
+
+    spec = range_header.replace("bytes=", "", 1).split(",")[0].strip()
+    start_str, _, end_str = spec.partition("-")
+    try:
+        start = int(start_str) if start_str else 0
+        end = int(end_str) if end_str else file_size - 1
+    except ValueError:
+        start, end = 0, file_size - 1
+
+    start = max(0, min(start, max(0, file_size - 1)))
+    end = max(start, min(end, max(0, file_size - 1)))
+    length = (end - start) + 1
+
+    def _iter_range():
+        with file_path.open("rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        _iter_range(),
+        status_code=206,
+        media_type=media_type,
+        headers={
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(length),
+        },
+    )
+
+
 @app.get("/api/snapshots/{filename}")
-def get_snapshot(filename: str, _: str = Depends(require_auth)) -> FileResponse:
+def get_snapshot(filename: str, request: Request, _: str = Depends(require_auth)) -> Response:
     safe_path = resolve_safe_snapshot_path(filename)
-    media_type = "image/webp" if safe_path.suffix.lower() == ".webp" else "image/jpeg"
+    suffix = safe_path.suffix.lower()
+    if suffix == ".mp4":
+        return _serve_range_media(safe_path, request, "video/mp4")
+    media_type = "image/webp" if suffix == ".webp" else "image/jpeg"
     return FileResponse(str(safe_path), media_type=media_type)
+
+
+@app.get("/api/recordings")
+def list_recordings(_: str = Depends(require_auth)) -> dict[str, Any]:
+    return {
+        "recordings": nvr_recorder.list_recordings(),
+        "nvr": settings_manager.get_public().get("nvr", {}),
+    }
+
+
+@app.get("/api/recordings/{filename}")
+def get_recording(filename: str, request: Request, _: str = Depends(require_auth)) -> Response:
+    safe_path = resolve_safe_recording_path(filename)
+    return _serve_range_media(safe_path, request, "video/mp4")
+
+
+@app.delete("/api/recordings/{filename}")
+def delete_recording(filename: str, _: str = Depends(require_auth)) -> dict[str, bool]:
+    resolve_safe_recording_path(filename)
+    if not nvr_recorder.delete_recording(filename):
+        raise HTTPException(status_code=404, detail="Recording not found")
+    return {"success": True}
 
 
 if __name__ == "__main__":

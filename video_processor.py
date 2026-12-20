@@ -18,6 +18,7 @@ from auth_security import logger
 from camera_manager import camera_manager
 from event_manager import event_manager
 from night_vision import night_vision_processor
+from nvr_recorder import nvr_recorder
 from object_tracker import object_tracker
 from settings_manager import settings_manager
 
@@ -41,11 +42,16 @@ class VideoProcessor:
         self._ws_lock = threading.Lock()
         self._frame_listener_registered: bool = False
 
+    def _on_capture_frame(self, frame: np.ndarray, ts_mono: float) -> None:
+        event_manager.push_ring_frame(frame, ts_mono)
+        nvr_recorder.push_frame(frame, ts_mono, camera_manager.get_status().camera_name)
+
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
         if not self._frame_listener_registered:
-            camera_manager.add_frame_listener(event_manager.push_ring_frame)
+            camera_manager.add_frame_listener(self._on_capture_frame)
             self._frame_listener_registered = True
+        nvr_recorder.start()
         if self._thread and self._thread.is_alive():
             return
         self._stop_event.clear()
@@ -60,6 +66,7 @@ class VideoProcessor:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self._thread = None
+        nvr_recorder.stop()
         logger.info("VideoProcessor inference loop stopped")
 
     def register_ws(self, ws: WebSocket) -> None:

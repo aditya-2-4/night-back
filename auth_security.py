@@ -30,6 +30,8 @@ PROJECT_ROOT = BASE_DIR.parent
 KEYS_FILE = BASE_DIR / ".nightwatch_keys.json"
 SNAPSHOTS_DIR = BASE_DIR / "snapshots"
 SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+RECORDINGS_DIR = BASE_DIR / "recordings"
+RECORDINGS_DIR.mkdir(parents=True, exist_ok=True)
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 _SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9_\-\.]+\.(jpg|jpeg|png|webp|mp4|avi)$")
@@ -343,4 +345,18 @@ def resolve_safe_snapshot_path(filename: str) -> Path:
         raise HTTPException(status_code=400, detail="Invalid snapshot path")
     if not candidate.exists() or not candidate.is_file():
         raise HTTPException(status_code=404, detail="Snapshot not found")
+    return candidate
+
+
+def resolve_safe_recording_path(filename: str) -> Path:
+    """Safely resolve a NVR recording filename inside RECORDINGS_DIR."""
+    clean_name = os.path.basename(filename.strip())
+    if not clean_name or not _SAFE_FILENAME_RE.match(clean_name):
+        raise HTTPException(status_code=400, detail="Invalid recording filename")
+    candidate = (RECORDINGS_DIR / clean_name).resolve()
+    root = RECORDINGS_DIR.resolve()
+    if not candidate.is_relative_to(root):
+        raise HTTPException(status_code=400, detail="Invalid recording path")
+    if not candidate.exists() or not candidate.is_file():
+        raise HTTPException(status_code=404, detail="Recording not found")
     return candidate

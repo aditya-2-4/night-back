@@ -10,6 +10,7 @@ venv/
 nightwatch.db
 nightwatch.db-*
 logs/
+recordings/
 snapshots/*.jpg
 snapshots/*.jpeg
 snapshots/*.png

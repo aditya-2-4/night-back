@@ -34,6 +34,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "save_animal_events": True,
         "save_event_clips": True,
     },
+    "nvr": {
+        "enabled": not bool(os.getenv("RENDER")),
+        "retention_minutes": 120,
+        "segment_minutes": 5,
+        "event_clip_seconds": 20,
+    },
     "ai": {
         "model_name": os.getenv("NIGHTWATCH_MODEL", "yolo11n.pt"),
         "confidence_threshold": float(os.getenv("NIGHTWATCH_CONFIDENCE", "0.40")),
@@ -158,6 +164,17 @@ class SettingsManager:
                     updated["system"]["save_animal_events"] = bool(s["save_animal_events"])
                 if "save_event_clips" in s:
                     updated["system"]["save_event_clips"] = bool(s["save_event_clips"])
+
+            if "nvr" in patch and isinstance(patch["nvr"], dict):
+                nvr = patch["nvr"]
+                if "enabled" in nvr:
+                    updated["nvr"]["enabled"] = bool(nvr["enabled"])
+                if "retention_minutes" in nvr:
+                    updated["nvr"]["retention_minutes"] = max(15, min(720, int(nvr["retention_minutes"])))
+                if "segment_minutes" in nvr:
+                    updated["nvr"]["segment_minutes"] = max(1, min(30, int(nvr["segment_minutes"])))
+                if "event_clip_seconds" in nvr:
+                    updated["nvr"]["event_clip_seconds"] = max(5, min(60, int(nvr["event_clip_seconds"])))
 
             if "ai" in patch and isinstance(patch["ai"], dict):
                 a = patch["ai"]

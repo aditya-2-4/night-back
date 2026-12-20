@@ -11,12 +11,11 @@ from typing import Any, Optional
 
 import cv2
 import numpy as np
-from PIL import Image
 
 from auth_security import SNAPSHOTS_DIR, logger
 from database import db
-from night_vision import night_vision_processor
 from notification_manager import notification_manager
+from nvr_recorder import encode_mp4_from_jpeg_ring
 from object_tracker import PendingEventTrigger
 from security_zone import security_zone_manager
 from settings_manager import settings_manager
@@ -31,24 +30,27 @@ class EventManager:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._ring_buffer: deque[tuple[np.ndarray, float]] = deque(maxlen=40)  # ~4s real-time 10fps buffer
+        self._ring_buffer: deque[tuple[bytes, float]] = deque(maxlen=600)  # Up to 60s @ 10fps in ~10MB RAM
         self._last_ring_push: float = 0.0
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="NightWatch-Events")
         self._subscribers: list[Any] = []
 
     def push_ring_frame(self, frame: np.ndarray, monotonic_now: float) -> None:
-        """Store steady real-time (~10fps) frames with timestamps for true 1x playback clips."""
+        """Store compact JPEG-compressed (~10fps) frames for instant MP4 event clips."""
         if (monotonic_now - self._last_ring_push) < 0.095:
             return
         self._last_ring_push = monotonic_now
         h, w = frame.shape[:2]
         if w > 640:
             scale = 640.0 / w
-            small = cv2.resize(frame, (640, max(1, int(h * scale))), interpolation=cv2.INTER_LINEAR)
+            small = cv2.resize(frame, (640, max(2, int(h * scale))), interpolation=cv2.INTER_LINEAR)
         else:
-            small = frame.copy()
+            small = frame
+        ok, encoded = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 74])
+        if not ok:
+            return
         with self._lock:
-            self._ring_buffer.append((small, monotonic_now))
+            self._ring_buffer.append((encoded.tobytes(), monotonic_now))
 
     def _draw_annotated_evidence(
         self,
@@ -113,11 +115,12 @@ class EventManager:
         frame_disp_copy = display_frame.copy()
         frame_raw_copy = raw_frame.copy()
         with self._lock:
-            clip_frames = (
-                list(self._ring_buffer)
-                if (save_clip and trigger.event_type in ("zone_breach", "unauthorized_entry", "human_detected"))
-                else []
-            )
+            if save_clip and trigger.event_type in ("zone_breach", "unauthorized_entry", "human_detected"):
+                clip_secs = int(settings_manager.get_public().get("nvr", {}).get("event_clip_seconds", 20))
+                max_frames = max(10, min(600, clip_secs * 10))
+                clip_frames = list(self._ring_buffer)[-max_frames:]
+            else:
+                clip_frames = []
 
         self._executor.submit(
             self._persist_event,
@@ -134,7 +137,7 @@ class EventManager:
         self,
         display_frame: np.ndarray,
         raw_frame: np.ndarray,
-        clip_frames: list[tuple[np.ndarray, float]],
+        clip_frames: list[tuple[bytes, float]],
         trigger: PendingEventTrigger,
         camera_name: str,
         camera_ip: str,
@@ -167,30 +170,12 @@ class EventManager:
             else:
                 crop_name = ""
 
-            # Animated WebP clip with real wall-clock per-frame durations so 1x playback is true speed
+            # H.264 MP4 clip (+faststart) playable & seekable natively in all browsers
             if len(clip_frames) >= 4:
-                clip_name = f"{event_id}_clip.webp"
-                subset = clip_frames[-36:]
+                candidate_mp4 = f"{event_id}_clip.mp4"
                 nv_cfg = settings_manager.get_public().get("night_vision", {})
-                nv_enabled = bool(nv_cfg.get("enabled", True))
-                pil_frames = []
-                durations_ms = []
-                for idx, (f_bgr, ts) in enumerate(subset):
-                    proc = night_vision_processor.process(f_bgr, nv_cfg) if nv_enabled else f_bgr
-                    pil_frames.append(Image.fromarray(cv2.cvtColor(proc, cv2.COLOR_BGR2RGB)))
-                    if idx + 1 < len(subset):
-                        dt = int(round((subset[idx + 1][1] - ts) * 1000.0))
-                        durations_ms.append(max(40, min(500, dt)))
-                    else:
-                        durations_ms.append(durations_ms[-1] if durations_ms else 100)
-                pil_frames[0].save(
-                    str(SNAPSHOTS_DIR / clip_name),
-                    save_all=True,
-                    append_images=pil_frames[1:],
-                    duration=durations_ms,
-                    loop=0,
-                    quality=78,
-                )
+                if encode_mp4_from_jpeg_ring(clip_frames, SNAPSHOTS_DIR / candidate_mp4, nv_cfg):
+                    clip_name = candidate_mp4
         except Exception as exc:
             logger.error("Failed to write event evidence files for %s: %s", event_id, exc)
 
